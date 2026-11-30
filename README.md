@@ -1,7 +1,5 @@
 # Dao
 
-**Proposed futures must earn permission to happen.**
-
 Dao is a terminal for reasoning backward from a provisional commitment to the
 conditions that would justify it. It keeps branchable state, adjudicates current
 evidence, accounts for usage, and compares acting with abandonment or waiting.

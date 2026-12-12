@@ -1,0 +1,122 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+function branchName(name) {
+  if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) {
+    throw new Error("Invalid branch name");
+  }
+  return name;
+}
+
+// Each commit holds a complete snapshot. Only branch pointers are updated.
+export class History {
+  #db;
+
+  constructor(path) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.#db = new DatabaseSync(path, { timeout: 5000 });
+    try {
+      this.#db.exec(`
+        CREATE TABLE IF NOT EXISTS revisions (
+          id TEXT PRIMARY KEY, parent TEXT REFERENCES revisions(id),
+          branch TEXT NOT NULL, created TEXT NOT NULL, snapshot TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS branches (
+          name TEXT PRIMARY KEY, head TEXT NOT NULL REFERENCES revisions(id)
+        ) STRICT;
+      `);
+      this.#transaction(() => {
+        if (!this.#db.prepare("SELECT 1 FROM branches WHERE name='main'").get()) {
+          const root = this.#insert("main", null, { notes: {}, context: [], event: { type: "init" } });
+          this.#db.prepare("INSERT INTO branches VALUES ('main', ?)").run(root);
+        }
+      });
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  close() { this.#db.close(); }
+
+  #transaction(fn) {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  #insert(branch, parent, snapshot) {
+    const id = randomUUID();
+    this.#db.prepare("INSERT INTO revisions VALUES (?, ?, ?, ?, ?)")
+      .run(id, parent, branch, new Date().toISOString(), JSON.stringify(snapshot));
+    return id;
+  }
+
+  branches() {
+    return this.#db.prepare("SELECT name, head FROM branches ORDER BY name").all();
+  }
+
+  head(branch) {
+    const row = this.#db.prepare("SELECT head FROM branches WHERE name=?").get(branchName(branch));
+    if (!row) throw new Error(`Unknown branch: ${branch}`);
+    return this.read(row.head);
+  }
+
+  read(id) {
+    const row = this.#db.prepare("SELECT * FROM revisions WHERE id=?").get(id);
+    if (!row) throw new Error("Unknown revision");
+    const { snapshot, ...meta } = row;
+    return { ...meta, ...JSON.parse(snapshot) };
+  }
+
+  *lineage(head) {
+    for (let revision = head; revision; revision = revision.parent && this.read(revision.parent)) {
+      yield revision;
+    }
+  }
+
+  ancestor(head, id) {
+    for (const revision of this.lineage(head)) {
+      if (revision.id === id) return revision;
+    }
+    throw new Error("Revision is outside this branch's history");
+  }
+
+  fork(name, source, at) {
+    const head = this.head(source);
+    const id = at === undefined ? head.id : this.ancestor(head, at).id;
+    const inserted = this.#db.prepare("INSERT OR IGNORE INTO branches VALUES (?, ?)")
+      .run(branchName(name), id);
+    if (!inserted.changes) throw new Error("Branch already exists");
+    return { name, head: id };
+  }
+
+  fastForward(branch, source) {
+    return this.#transaction(() => {
+      const target = this.head(branch);
+      const tip = this.head(source);
+      this.ancestor(tip, target.id);
+      this.#db.prepare("UPDATE branches SET head=? WHERE name=?").run(tip.id, branch);
+      return { name: branch, head: tip.id };
+    });
+  }
+
+  // No database lock is held across an API call. Compare and advance atomically.
+  commit(branch, expected, snapshot) {
+    return this.#transaction(() => {
+      const id = this.#insert(branch, expected, snapshot);
+      const result = this.#db.prepare("UPDATE branches SET head=? WHERE name=? AND head=?")
+        .run(id, branch, expected);
+      if (!result.changes) throw new Error("Branch advanced during planning. Check the head and retry.");
+      return this.read(id);
+    });
+  }
+}

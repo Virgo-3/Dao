@@ -1,0 +1,14 @@
+{
+  "name": "dao-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An OpenAI agent with branchable memory and a deterministic action policy",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": "./src/dao.js",
+  "scripts": {
+    "start": "node cli.js",
+    "demo": "node examples/demo.js",
+    "test": "node --test"
+  }
+}

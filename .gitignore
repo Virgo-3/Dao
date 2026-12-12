@@ -1,0 +1,12 @@
+# Private state, credentials and local SQLite files
+.dao/
+.env
+.env.*
+*.sqlite*
+*.db
+*.db-*
+
+# Development outputs
+node_modules/
+coverage/
+*.log

@@ -38,7 +38,9 @@ function display(text) {
 async function converse(chat, { preview }, game = false) {
   const greeting = chat.resume();
   const label = game ? `Dao RPG  ·  ${chat.mode}` : "Dao";
-  console.log(`${label}  ·  ${chat.branch}${preview ? "  ·  preview" : ""}  ·  /help for shortcuts  ·  /exit to leave\n`);
+  const hints = chat instanceof ForeverGame ? "Ask “What can I do?”  ·  Say “save and quit” to leave" :
+    "/help for shortcuts  ·  /exit to leave";
+  console.log(`${label}  ·  ${chat.branch}${preview ? "  ·  preview" : ""}  ·  ${hints}\n`);
   if (!game && !process.env.OPENAI_API_KEY?.trim()) {
     display("Set OPENAI_API_KEY to talk with me. You can still use local shortcuts and review pending edits.");
   }
@@ -64,6 +66,7 @@ async function converse(chat, { preview }, game = false) {
       if (text) {
         try {
           display(await chat.send(text, { signal: session.signal }));
+          if (chat.finished) break;
         } catch (error) {
           if (session.signal.aborted) break;
           display(error.message);

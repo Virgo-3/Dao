@@ -2,31 +2,14 @@ import { History } from "../history.js";
 import { checkText } from "../policy.js";
 import { explain } from "../rpg/engine.js";
 import { actions, apply, market, prepare } from "./actions.js";
-import { hypothetical, interpret, narrate } from "./director.js";
-import { board, clock, date, introduction, opening, residents, scene, status, town } from "./world.js";
+import { consent, followUp, guide, plain, proposedControl, resolveAction, understand } from "./conversation.js";
+import { findMoments, label } from "./memory.js";
+import { hypothetical, interpret, narrate, refineMemory } from "./director.js";
+import { board, clock, date, introduction, opening, residents, scene, status, town, vocations, year } from "./world.js";
 
 const paces = { paused: 0, real: 365.25 * 86400000 / 4, living: 86400000, fast: 900000 };
 const choices = Object.values(actions).map((s) => "  " + s).join("\n");
-const help = `Live at your own pace. Deliveries have deadlines. One ordinary move takes a season.
-People gather every spring. At 80, an apprentice or descendant carries on.
-Try “What if I build a library?” before committing. /why shows Dao’s assessment.
-
-${choices}
-
-/look   /map   /people   /board   /market   /status   /actions   /why   /exit
-/name NAME           Choose your current character’s name
-/do ACTION           Use the local parser even with an API key
-/archive [WORDS]     Search the public record on this timeline
-/letters   /lives    Read letters or trace succession
-/history             Show moments you can rewind to
-/fork NAME           Save this moment and enter a new timeline
-/rewind N NAME       Branch N revisions ago
-/switch NAME         Resume a timeline
-/branches            List all timelines
-/compare NAME        Compare the present with another timeline
-/echo NAME           Carry its latest letter across, once per life, for 3 copper
-/pace [MODE]         paused, real, living or fast
-/catchup             Preview elapsed time since the last clock checkpoint`;
+const help = guide + "\n\nMost moves take a season. At 80 an apprentice or descendant carries on.";
 
 function branchName(value) {
   const name = value.trim().toLowerCase().replace(/['’]/g, "").replace(/\s+/g, "-");
@@ -34,25 +17,12 @@ function branchName(value) {
   return name;
 }
 
-function shortcut(text) {
-  const s = text.toLowerCase().replace(/[.!?]+$/, "");
-  if (/^(help|actions|map|board|people|market|status|history|letters|branches|why|look|lives|archive)$/.test(s)) return "/" + s;
-  if (/^(look around|where am i)$/.test(s)) return "/look";
-  if (/^(inventory|stats)$/.test(s)) return "/status";
-  if (/^(?:read|show me)(?: my| the)? letters?$/.test(s)) return "/letters";
-  const fork = /^(?:fork|branch|create a (?:branch|timeline)(?: here)?(?:[.,]? (?:call it|called|named))?) (.+)$/.exec(s);
-  if (fork) return "/fork " + fork[1];
-  const move = /^(switch to|compare with) (.+)$/.exec(s);
-  if (move) return (move[1] === "switch to" ? "/switch " : "/compare ") + move[2];
-  return text.startsWith("/") ? text : null;
-}
-
 function preview(plan) {
   const { seasons, risks, title, assessment } = plan;
   const cost = seasons > 0 ? `Time · ${seasons} season${seasons === 1 ? "" : "s"}.` : "No time passes.";
   const advice = { wait: "It may pay to learn more.", act: "There’s little advantage in waiting.",
     decline: "The costs may outweigh the gains." };
-  return [`You would ${title}.`, cost, ...risks, advice[assessment.advice] + " /why for details."].join("\n");
+  return [`You would ${title}.`, cost, ...risks, advice[assessment.advice] + " Ask me why if you’d like the details."].join("\n");
 }
 
 function compare(a, b) {
@@ -68,8 +38,20 @@ function compare(a, b) {
       lines.push(`${left.name} [${key}] · ${describe(left)} → ${describe(right)}`);
     }
   }
-  if (JSON.stringify(a.hero) !== JSON.stringify(b.hero)) lines.push("Your lives differ. See /status on each path.");
+  if (JSON.stringify(a.hero) !== JSON.stringify(b.hero)) lines.push("Your lives differ. Ask how you’re doing on each path.");
   return lines.join("\n");
+}
+
+// A paraphrase must not silently drop a relationship or a date constraint.
+function preservesDetails(original, query) {
+  const anchors = original.match(/\b(?:father|mother|parent|daughter|son|brother|sister|wife|husband|year \d+)\b/gi) ?? [];
+  const terms = new Set(query.toLowerCase().match(/year \d+|\w+/g));
+  return anchors.every((word) => terms.has(word.toLowerCase()));
+}
+
+function savedMoment({ id, parent, event, world }) {
+  return { id, parent, tick: world.tick, year: year(world), place: town(world).name,
+    detail: event.title ?? event.story?.split("\n")[0] ?? "Your arrival." };
 }
 
 function elapsed(w, now) {
@@ -84,6 +66,9 @@ export class ForeverGame {
   #now;
   #pending;
   #considered;
+  #focus;
+  #choosing;
+  #finished = false;
   #busy = false;
 
   constructor({ path = ".dao/forever.sqlite", branch = "main", offline = false, director, now = Date.now } = {}) {
@@ -99,6 +84,7 @@ export class ForeverGame {
     }
   }
 
+  get finished() { return this.#finished; }
   get branch() { return this.#branch; }
   get mode() { return this.#director ? "OpenAI" : "offline"; }
   head() { return this.#history.head(this.#branch); }
@@ -108,7 +94,7 @@ export class ForeverGame {
     const { event, world } = this.head();
     const due = elapsed(world, this.#now());
     return [event.type === "arrival" && introduction, scene(world),
-      due && `${due} seasons elapsed on the ${world.pace} clock. Type /catchup to advance or /pace paused to discard them.`]
+      due && `${due} seasons elapsed on the ${world.pace} clock. Ask me to catch up or pause time to discard them.`]
       .filter(Boolean).join("\n\n");
   }
 
@@ -127,21 +113,83 @@ export class ForeverGame {
   async #turn(text, signal) {
     const head = this.head();
     const { world, context } = head;
-    const command = shortcut(text);
-    if (command && !command.startsWith("/do ")) return this.#command(command, head);
-
-    const pending = this.#pending;
-    this.#pending = this.#considered = undefined;
-    if (/^(yes|y|confirm|go ahead|do it|no|n|cancel)[.!]?$/i.test(text)) {
+    const answer = consent(text);
+    if (!this.#director && !this.#pending && !this.#considered && !this.#choosing) {
+      if (answer && this.#focus?.recent && this.#focus.head === head.id &&
+          head.event.type === "talk" && head.event.story.includes("Would you help?")) {
+        this.#clear();
+        if (answer === "yes" && head.event.subject) {
+          return this.#offer(head, prepare(world, "help", head.event.subject), { text });
+        }
+        return "“Of course. You know where to find me.”";
+      }
+      if (answer && head.event.type === "arrival" && /^(?:yes|no)\b/i.test(text)) {
+        return answer === "yes" ? "“Then help me save the sign,” Mira says. “I bind books. Can you sew?”" :
+          "“Maybe they’d surprise us,” Mira says. “What would you put in the square?”";
+      }
+      if (/^(?:hi|hello|hey|good morning)(?:,? (?:there|dao))?[!.]?$/i.test(text)) {
+        return "Hello, " + world.hero.name + ". What would you like to do in " + town(world).name + " today?";
+      }
+    }
+    const deciding = this.#pending || (this.#focus && !this.#focus.recent) || this.#considered || this.#choosing;
+    if (answer && (deciding || !this.#director)) {
+      const pending = this.#pending;
+      if (answer === "yes" && !pending && this.#focus?.matches.length > 1) {
+        return "Which moment would you like? You can say “the second one”.";
+      }
+      this.#clear();
+      if (answer === "no") return "You let the moment pass. Nothing changed.";
       if (!pending) return "There’s no decision waiting for confirmation.";
       if (pending.head.id !== head.id) return "That moment has passed. Consider the action again.";
-      if (/^(no|n|cancel)[.!]?$/i.test(text)) return "You let the moment pass. Nothing changed.";
+      if (pending.path) return this.#enter(head, pending.path.name, pending.path.at);
+      if (pending.control) return this.#control(pending.control, head, pending.text, signal);
       return this.#save(pending);
     }
-    const input = command ? text.slice(4).trim() : text;
+
+    const phrase = plain(text).toLowerCase();
+    if (this.#choosing) {
+      const arg = this.#choosing.find((name) => name === phrase.replace(/\s+/g, "-"));
+      this.#choosing = undefined;
+      if (arg) return this.#control({ verb: "compare", arg }, head, text, signal);
+    }
+    const resolved = resolveAction(text, head);
+    let request = resolved !== text && /^(north|east|south|west)$/.test(resolved) ? null : understand(text);
+    if (request?.verb === "person") {
+      const who = request.arg.toLowerCase().replace(/^the /, "");
+      const local = town(world).people.find((p) =>
+        [p.name, p.name.split(" ")[0], vocations[p.seat].role].some((name) => name.toLowerCase() === who));
+      if (local) return residents(world, local.seat);
+      request = undefined;
+    }
+    if (request?.verb === "more") {
+      const focus = this.#focus;
+      if (!focus || focus.head !== head.id || !focus.request.arg) return "What would you like me to look for?";
+      return this.#search(head, { ...focus.request, afterDepth: focus.matches.at(-1).depth }, signal);
+    }
+    const follow = followUp(text, request, this.#focus);
+    if (follow) {
+      if (this.#focus.head !== head.id) {
+        this.#clear();
+        return "That timeline has changed. Ask me to find the moment again.";
+      }
+      if (!follow.matches.length) {
+        this.#pending = undefined;
+        return "Which of the moments I showed you did you mean?";
+      }
+      return this.#showMatches(head, follow.request, follow.matches);
+    }
+    if (request?.verb === "revisit" && !request.before && !request.name &&
+        this.#history.branches().some((b) => b.name === request.arg.toLowerCase().replace(/\s+/g, "-")) &&
+        /^(?:go back to|return to|take me back to) /i.test(phrase)) {
+      return this.#control({ verb: "switch", arg: request.arg }, head, text, signal);
+    }
+    if (request && request.verb !== "do") return this.#control(request, head, text, signal);
+
+    this.#clear();
+    const input = request ? resolveAction(request.arg, head) : resolved;
     let id, argument, prose, model, tokens;
     let imagined = hypothetical.test(input);
-    if (this.#director && !command) {
+    if (this.#director && !request) {
       const memories = this.#memories(head, text);
       const result = await this.#director(structuredClone({ world, context, memories, text }), { signal });
       signal?.throwIfAborted();
@@ -152,20 +200,94 @@ export class ForeverGame {
         if (!imagined) this.#commit(head, world, { type: id, text, story: prose, model, tokens });
         return prose;
       }
+      const control = proposedControl(id, argument);
+      if (control) {
+        if (control.confirm) {
+          if (!imagined) this.#pending = { head, control, text };
+          return "I understand that as “" + control.confirm + "”." +
+            (imagined ? " Nothing has changed." : " Is that what you want?");
+        }
+        if (imagined && control.verb === "revisit") control.verb = "recall";
+        return this.#control(control, head, text, signal);
+      }
     } else {
       [id, argument] = interpret(input);
     }
-    // Administrative actions and cross-timeline reads are never model intents.
-    if (!Object.hasOwn(actions, id)) return "Try a different action or /help.\n" + choices;
+    if (!Object.hasOwn(actions, id)) {
+      return "I’m not sure what you mean. You could ask “Who lives here?” or “What can I do?”";
+    }
     return this.#offer(head, prepare(world, id, argument), { text, prose, model, tokens }, imagined);
   }
 
+  #clear() {
+    this.#pending = this.#considered = this.#focus = this.#choosing = undefined;
+  }
+
   #memories(head, text) {
-    const query = text.match(/[\p{L}]{4,}/gu)?.filter((word) =>
-      !/^(what|when|where|from|about|this|that|does|tell|remember|have|with|were|would)$/i.test(word)).at(-1);
-    const hits = query ? this.#history.records(head, { search: query, limit: 3 }) : [];
+    const hits = findMoments(this.#history, head, text, { strict: false, limit: 3 })
+      .map(({ kind, detail, year }) => ({ kind, year, text: detail }));
     const near = this.#history.records(head, { search: town(head.world).name, limit: 3 });
     return [...new Map([...hits, ...near].map((r) => [r.year + r.text, r])).values()].slice(0, 4);
+  }
+
+  #suggestName(base) {
+    const taken = new Set(this.#history.branches().map((b) => b.name));
+    let name = base;
+    for (let i = 2; taken.has(name); i++) name = base + "-" + i;
+    return name;
+  }
+
+  #enter(head, name, at) {
+    const exists = this.#history.branches().some((b) => b.name === name);
+    if (at && exists) return "That timeline already exists. Try another name or ask to resume it.";
+    if (!at && !exists) return "I can’t find “" + name + "”. Ask me to show your timelines.";
+    if (at) this.#history.fork(name, this.#branch, at, head.id);
+    this.#clear();
+    this.#branch = name;
+    return "Timeline · " + name + "\n" + this.resume();
+  }
+
+  #showMatches(head, request, matches) {
+    this.#clear();
+    if (!matches.length) return "I couldn’t find that on this timeline. Try asking about a name, place or year.";
+    this.#focus = { head: head.id, matches, request };
+    if (matches.length > 1) {
+      return matches.map((m, i) => (i + 1) + ". " + label(m)).join("\n") +
+        "\nWhich one did you mean? You can say “the second one” or “the one with Mira”.";
+    }
+    const [moment] = matches;
+    if (request.verb === "recall") return label(moment);
+    const at = request.before ? moment.parent : moment.id;
+    if (!at) return "There’s no earlier memory. This is where your story begins.";
+    const target = this.#history.read(at).world;
+    const name = request.name ? branchName(request.name) : this.#suggestName("year-" + year(target));
+    if (this.#history.branches().some((b) => b.name === name)) {
+      return "That timeline already exists. What else should I call it?";
+    }
+    this.#pending = { head, path: { at, name } };
+    return [label(moment), "I can start “" + name + "” at the " + (request.before ? "start" : "end") +
+      " of that turn, in " + town(target).name + " · " + date(target) + ".",
+      "Your timeline “" + this.#branch + "” will stay intact. Shall we go?"].join("\n");
+  }
+
+  async #search(head, request, signal) {
+    this.#clear();
+    let matches = findMoments(this.#history, head, request.arg, { afterDepth: request.afterDepth });
+    if (!matches.length && request.afterDepth !== undefined) return "I found no earlier matches on this timeline.";
+    if (!matches.length && this.#director === narrate && !request.translated) {
+      const query = await refineMemory(request.arg, signal);
+      signal?.throwIfAborted();
+      if (query && preservesDetails(request.arg, query)) {
+        request = { ...request, arg: query, translated: true };
+        matches = findMoments(this.#history, head, query);
+      }
+    }
+    if (!matches.length && request.verb === "recall") {
+      const local = town(head.world).people.find((p) =>
+        [p.name, p.name.split(" ")[0]].some((name) => name.toLowerCase() === request.arg.toLowerCase()));
+      if (local) return residents(head.world, local.seat);
+    }
+    return this.#showMatches(head, request, matches);
   }
 
   #offer(head, draft, extra, imagined = false) {
@@ -177,12 +299,13 @@ export class ForeverGame {
     }
     if (!plan.risks.length) return this.#save(plan);
     this.#pending = plan;
-    return preview(plan) + "\nGo ahead? (yes/no)";
+    return preview(plan) + "\nShall we go ahead?";
   }
 
   #commit(head, world, event) {
     const context = [...head.context, { player: event.text, result: event.story.slice(0, 1600) }].slice(-5);
-    this.#history.commit(this.#branch, head.id, { world, context, event });
+    const saved = this.#history.commit(this.#branch, head.id, { world, context, event });
+    this.#focus = { head: saved.id, recent: true, request: { verb: "recall" }, matches: [savedMoment(saved)] };
   }
 
   #save(plan) {
@@ -190,14 +313,23 @@ export class ForeverGame {
     const { world, story, records, npcs } = apply(head.world, plan);
     if (plan.catchup) world.anchor += plan.seasons * paces[world.pace];
     const result = [prose, story].filter(Boolean).join("\n");
-    this.#commit(head, world, { type: id, text, story: result, assessment, npcs, records, model, tokens, source });
+    const subject = id === "promise" ? plan.target.patron :
+      ["talk", "help"].includes(id) ? town(head.world).people[plan.target].name : undefined;
+    this.#commit(head, world, { type: id, text, story: result, title: plan.title, subject,
+      assessment, npcs, records, model, tokens, source });
     return result.includes(clock(world)) ? result : result + "\n\n" + clock(world);
   }
 
-  #command(command, head) {
+  #control(request, head, text, signal) {
     const { world: w } = head;
-    const [, verb, rest = ""] = /^\/(\w+)(?:\s+(.+))?$/.exec(command) ?? [];
-    const arg = rest.trim();
+    const { verb, arg = "" } = request;
+    if (verb === "exit" || verb === "quit") {
+      this.#clear();
+      this.#finished = true;
+      return "Until next time. Your story is saved on “" + this.#branch + "”.";
+    }
+    if (verb === "save") return "Every completed turn is saved on “" + this.#branch + "”.";
+    if (verb === "recall" || verb === "revisit") return this.#search(head, request, signal);
     if (verb === "help") return help;
     if (verb === "actions") return choices;
     if (verb === "look") return scene(w);
@@ -207,34 +339,57 @@ export class ForeverGame {
     if (verb === "people") return residents(w);
     if (verb === "why") {
       const plan = this.#pending ?? this.#considered;
+      if (plan?.path) return "Revisiting a memory opens a separate timeline so you can still return to this one.";
+      if (plan?.control) return "I want to check that I’ve understood you before changing anything.";
       const last = plan?.head.id === head.id ? { ...plan, npcs: [] } : head.event;
-      return last.assessment ? explain(last) : "Try “What if I build a library?”";
+      if (!last.assessment) return "Try “What if I build a library?”";
+      return (last.id === "build" && last.assessment.advice === "wait" ?
+        "Helping someone who wants this building first could save you two copper.\n" : "") + explain(last);
     }
     if (verb === "map") return Object.entries(w.towns).map(([key, t]) =>
       `${w.here === key ? "*" : " "} [${key}] ${t.name} · ${t.good} · ${t.population} residents`).join("\n");
     if (["archive", "letters", "lives"].includes(verb)) {
       const kind = { letters: "letter", lives: "life" }[verb];
-      const records = this.#history.records(head, { kind, search: arg });
+      const records = this.#history.records(head, { kind, search: arg, withMoments: true });
+      this.#clear();
+      if (records.length) this.#focus = { head: head.id, request: { verb: "recall" },
+        matches: records.map((r) => ({ ...r, detail: r.text })) };
       return records.map((r) => `Year ${r.year} · ${r.text}`).join("\n") || "The archive has no matching entries.";
     }
     if (verb === "history") {
-      const lines = [];
+      this.#clear();
+      const matches = [];
       for (const rev of this.#history.lineage(head)) {
-        lines.push(`${lines.length} back · ${date(rev.world)} · ${town(rev.world).name} · ${rev.event.type}`);
-        if (lines.length === 20) break;
+        matches.push(savedMoment(rev));
+        if (matches.length === 20) break;
       }
-      return lines.join("\n");
+      this.#focus = { head: head.id, request: { verb: "recall" }, matches };
+      return matches.map((m, i) => (i + 1) + ". " + label(m)).join("\n");
     }
     if (verb === "branches") return this.#history.branches().map(({ name, head: id }) =>
       `${name === this.#branch ? "*" : " "} ${name} · ${clock(this.#history.read(id).world)}`).join("\n");
-    if (verb === "compare") return compare(w, this.#history.head(branchName(arg)).world);
-    if (verb === "pace" && !arg) return `${w.pace} · ${elapsed(w, this.#now())} seasons available. Use /catchup to advance.`;
+    if (["compare", "echo"].includes(verb) && arg && !this.#history.branches().some((b) => b.name === branchName(arg))) {
+      this.#clear();
+      return "I can’t find that timeline. Ask me to show your timelines.";
+    }
+    if (verb === "compare") {
+      const others = this.#history.branches().filter((b) => b.name !== this.#branch);
+      if (!others.length) return "This is your only timeline. You can say “Preserve this moment” to explore another possibility.";
+      if (!arg && others.length > 1) {
+        this.#clear();
+        this.#choosing = others.map((b) => b.name);
+        return "Which timeline should I compare with? " + this.#choosing.join(", ");
+      }
+      const other = arg ? branchName(arg) : others[0].name;
+      return "Comparing with “" + other + "”\n" + compare(w, this.#history.head(other).world);
+    }
+    if (verb === "pace" && !arg) return `${w.pace} · ${elapsed(w, this.#now())} seasons available. Ask me to catch up when you’re ready.`;
 
-    this.#pending = this.#considered = undefined;
-    if (verb === "name") return this.#offer(head, prepare(w, "name", arg), { text: command });
+    this.#clear();
+    if (verb === "name") return this.#offer(head, prepare(w, "name", arg), { text });
     if (verb === "pace") {
       if (!Object.hasOwn(paces, arg)) return "Choose paused, real, living or fast.";
-      const story = `Clock set to ${arg}. Elapsed time starts here. Use /catchup to advance.`;
+      const story = `Clock set to ${arg}. Elapsed time starts here. Ask me to catch up when you’re ready.`;
       this.#history.commit(this.#branch, head.id, {
         world: { ...w, pace: arg, anchor: this.#now() }, context: head.context, event: { type: "pace", story },
       });
@@ -242,10 +397,10 @@ export class ForeverGame {
     }
     if (verb === "catchup") {
       const due = elapsed(w, this.#now());
-      if (!due) return "No full seasons have elapsed. Use /pace to check the clock.";
+      if (!due) return "No full seasons have elapsed. You can ask how much time has passed.";
       const plan = prepare(w, "wait", String(Math.min(due, 1000)));
       plan.risks.push("This uses elapsed time from the clock on this timeline.");
-      return this.#offer(head, plan, { text: command, catchup: true });
+      return this.#offer(head, plan, { text, catchup: true });
     }
     if (verb === "echo") {
       const branch = branchName(arg);
@@ -254,25 +409,21 @@ export class ForeverGame {
       const [letter] = this.#history.records(from, { kind: "letter", limit: 1 });
       if (!letter) return "No letter has been written there.";
       const plan = prepare(w, "echo", letter.text);
-      return this.#offer(head, plan, { text: command, source: { branch, revision: from.id } });
+      return this.#offer(head, plan, { text, source: { branch, revision: from.id } });
     }
-    if (["fork", "rewind", "switch"].includes(verb)) {
-      let name = arg, at = head;
-      if (verb === "rewind") {
-        const match = /^(\d+)\s+(.+)$/.exec(arg);
-        if (!match) return "Use /rewind N NAME. /history lists recent moments.";
-        name = match[2];
-        for (let n = Number(match[1]); n > 0; n--) {
-          if (!at.parent) return "That predates your arrival.";
-          at = this.#history.read(at.parent);
-        }
+    if (verb === "switch") return this.#enter(head, branchName(arg));
+    if (verb === "fork") return this.#enter(head, arg ? branchName(arg) : this.#suggestName("path"), head.id);
+    if (verb === "rewind" || verb === "steps") {
+      const match = verb === "steps" ? [null, arg, request.name] : /^(\d+)\s+(.+)$/.exec(arg);
+      if (!match) return "How many turns would you like to go back?";
+      let at = head;
+      for (let n = Number(match[1]); n > 0; n--) {
+        if (!at.parent) return "That predates your arrival.";
+        at = this.#history.read(at.parent);
       }
-      name = branchName(name);
-      if (verb === "switch") this.#history.head(name);
-      else this.#history.fork(name, this.#branch, at.id);
-      this.#branch = name;
-      return `Timeline · ${name}\n${this.resume()}`;
+      if (verb === "rewind") return this.#enter(head, branchName(match[2]), at.id);
+      return this.#showMatches(head, { ...request, verb: "revisit", arg: "" }, [savedMoment(at)]);
     }
-    return "Unknown shortcut. Type /help.";
+    return "I’m not sure what you mean. Ask me how to play.";
   }
 }

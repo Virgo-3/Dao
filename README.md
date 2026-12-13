@@ -14,7 +14,9 @@ node cli.js forever --offline
 
 Start in Bellwick with ten copper, three lengths of timber and no required quest. Follow the roads to new settlements, earn the trust of a council member or take a delivery from the noticeboard. Every spring, residents pursue projects of their own. Buildings, trade routes and letters can outlast your character. Fork a timeline to see how a different choice plays out.
 
-Try `talk to Mira`, `/board` or `What if I build a library?`. Use `node cli.js forever` for optional OpenAI narration. The game also works as `node cli.js rpg forever`. Its default save is `.dao/forever.sqlite`.
+Play in conversation. Ask “Who needs help?” or “What if I build a library?” Later, try “Take me back to before I made that promise.” Dao finds the moment in your timeline and asks before starting a new path. You can still visit the original.
+
+On Windows, double-click [Play-Forever.cmd](Play-Forever.cmd) with Node.js 24 or later installed. The launcher and `node cli.js forever` use OpenAI if you have an API key configured. The offline option above keeps play local. The default save is `.dao/forever.sqlite`.
 
 [The Forever World player guide](FOREVER.md) covers generational play, the archive, time controls and a first trip through the centuries.
 

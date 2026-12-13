@@ -88,21 +88,47 @@ export class History {
     }
   }
 
+  // Include turns that didn't add a journal record (such as conversations).
+  // Read from old saves too, without copying every town into JavaScript.
+  *events(head) {
+    const rows = this.#db.prepare(`
+      WITH RECURSIVE path(id, depth) AS (
+        SELECT ?, 0 UNION ALL
+        SELECT r.parent, p.depth + 1 FROM path p JOIN revisions r ON r.id = p.id
+        WHERE r.parent IS NOT NULL
+      )
+      SELECT r.id, r.parent, p.depth,
+        json_extract(r.snapshot, '$.world.tick') AS tick,
+        json_extract(r.snapshot, '$.world.here') AS place,
+        json_extract(r.snapshot, '$.world.hero.name') AS hero,
+        json_extract(r.snapshot, '$.world.towns."' ||
+          json_extract(r.snapshot, '$.world.here') || '".people') AS locals,
+        json_extract(r.snapshot, '$.event') AS event
+      FROM path p JOIN revisions r ON r.id = p.id ORDER BY p.depth
+    `);
+    for (const row of rows.iterate(head.id)) yield {
+      ...row, event: JSON.parse(row.event), locals: JSON.parse(row.locals)?.map((p) => p.name.split(" ")[0]),
+    };
+  }
+
   // Follow parents, never branch names. Read just the matching journal entries
   // instead of deserializing a complete world for every year of history.
-  records(head, { kind = "", search = "", limit = 10 } = {}) {
+  records(head, { kind = "", search = "", limit = 10, withMoments = false } = {}) {
     return this.#db.prepare(`
       WITH RECURSIVE path(id, depth) AS (
         SELECT ?, 0 UNION ALL
         SELECT r.parent, p.depth + 1 FROM path p JOIN revisions r ON r.id = p.id
         WHERE r.parent IS NOT NULL
       )
-      SELECT item.value AS entry FROM path p JOIN revisions r ON r.id = p.id,
+      SELECT item.value AS entry, r.id, r.parent, p.depth,
+        json_extract(r.snapshot, '$.world.tick') AS tick
+      FROM path p JOIN revisions r ON r.id = p.id,
         json_each(r.snapshot, '$.event.records') item
       WHERE (? = '' OR json_extract(item.value, '$.kind') = ?)
         AND instr(lower(json_extract(item.value, '$.text')), lower(?)) > 0
       ORDER BY p.depth, item.key DESC LIMIT ?
-    `).all(head.id, kind, kind, search, limit).map(({ entry }) => JSON.parse(entry));
+    `).all(head.id, kind, kind, search, limit).map(({ entry, ...moment }) =>
+      withMoments ? { ...moment, ...JSON.parse(entry) } : JSON.parse(entry));
   }
 
   ancestor(head, id) {
@@ -112,11 +138,16 @@ export class History {
     throw new Error("Revision is outside this branch's history");
   }
 
-  fork(name, source, at) {
+  fork(name, source, at, expected) {
     const head = this.head(source);
     const id = at === undefined ? head.id : this.ancestor(head, at).id;
-    const inserted = this.#db.prepare("INSERT OR IGNORE INTO branches VALUES (?, ?)")
-      .run(branchName(name), id);
+    const inserted = this.#db.prepare(`
+      INSERT OR IGNORE INTO branches(name, head)
+      SELECT ?, ? FROM branches WHERE name=? AND head=?
+    `).run(branchName(name), id, source, expected ?? head.id);
+    if (!inserted.changes && this.head(source).id !== (expected ?? head.id)) {
+      throw new Error("That timeline has changed. Please choose the moment again.");
+    }
     if (!inserted.changes) throw new Error("Branch already exists");
     return { name, head: id };
   }

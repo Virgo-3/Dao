@@ -7,7 +7,7 @@ A woman on a ladder is taking down the town sign, one brass letter at a time.
 open a library. Do you think anybody here would read?”
 
 You have a purse, a cart of timber and as many lives as you need.
-Try “talk to Mira”, “build a library” or “go east”. /help shows more.`;
+Try “talk to Mira”, “build a library” or “go east”. Ask “What can I do?” for more ideas.`;
 
 export const directions = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 export const seasons = ["Spring", "Summer", "Autumn", "Winter"];
@@ -77,7 +77,7 @@ export function contract(w) {
   const where = (key) => `${placeName(key)} [${key}]`;
   return `Bring ${job.item} to ${job.patron}’s office in ${where(job.destination)} by ${date({ tick: job.due })}. ` +
     (job.collected ? "The goods are on your cart." : `Buy at ${where(job.source)}.`) +
-    ` Reward · ${job.reward} copper. Type deliver on return.`;
+    ` Reward · ${job.reward} copper. Deliver the goods when you return.`;
 }
 
 export function board(w) {
@@ -149,13 +149,13 @@ export function scene(w) {
     typeof needs === "string" ? needs : needs ? `${needs.name} is gathering support for a new ${vocations[needs.seat].goal}.` :
       "The square rings with arguments over who will lead the next council.",
     "Roads · " + Object.keys(directions).map((d) => `${d} to ${placeName(neighbor(w.here, d))}`).join(" / "),
-    contract(w) || "The noticeboard has work for travelers. Try /board.",
+    contract(w) || "The noticeboard has work for travelers. Ask “Who needs help?”",
   ].filter(Boolean).join("\n");
 }
 
-export function residents(w) {
+export function residents(w, seat) {
   const people = town(w).people;
-  return people.map((p) => {
+  return people.filter((p) => seat === undefined || p.seat === seat).map((p) => {
     const role = vocations[p.seat];
     const neighbor = people[(p.seat + 1) % people.length];
     return `${p.name}, ${year(w) - p.born}, ${role.role} · trust ${p.trust} · wants ${role.wish}

@@ -6,7 +6,7 @@ import { advance, record, succeed } from "./years.js";
 
 export const actions = {
   talk: "talk to Mira (use a local name or profession)",
-  promise: "promise Mira a delivery (see /board)", deliver: "deliver the goods",
+  promise: "promise Mira a delivery", deliver: "deliver the goods",
   help: "help the grower", work: "work for wages", gather: "gather timber",
   study: "study astronomy", build: "build a library, orchard, harbor, levee, or a place you name",
   buy: "buy a local good", sell: "sell ink", travel: "go north, east, south or west",
@@ -61,13 +61,13 @@ export function prepare(w, id, argument = "") {
   let title, target, kind, amount;
   switch (id) {
     case "name":
-      if (!arg || arg.length > 40) return blocked("Use /name followed by a name up to 40 characters.");
+      if (!arg || arg.length > 40) return blocked("What should I call you? Choose a name up to 40 characters.");
       title = `take the name ${arg}`;
       seasons = 0;
       break;
     case "talk": case "help": {
       const p = local(t, arg);
-      if (!p) return blocked("Who do you mean? /people lists the residents here.");
+      if (!p) return blocked("Who do you mean? Ask me who lives here.");
       target = p.seat;
       title = `${id === "talk" ? "talk to" : "help"} ${p.name}`;
       if (id === "talk") seasons = 0;
@@ -77,7 +77,7 @@ export function prepare(w, id, argument = "") {
     case "promise": {
       if (h.job) return blocked(contract(w));
       const p = arg && local(t, arg);
-      if (!p) return blocked("Name someone from /board.");
+      if (!p) return blocked("Who on the noticeboard would you like to help?");
       target = request(w, p);
       title = `promise ${p.name} a delivery of ${target.item} for ${target.reward} copper`;
       scope = 30; undo = 20; uncertainty = h.coins < 2 ? 60 : 0;
@@ -85,7 +85,7 @@ export function prepare(w, id, argument = "") {
       break;
     }
     case "deliver":
-      if (!h.job) return blocked("Visit /board and take a job first.");
+      if (!h.job) return blocked("Make a promise to someone on the noticeboard first.");
       if (w.here !== h.job.destination || !h.job.collected || !h.cargo[h.job.item]) return blocked(contract(w));
       title = `deliver ${h.job.item} to ${h.job.patron}’s office`;
       benefit = 90; scope = 30; undo = 40;
@@ -119,19 +119,19 @@ export function prepare(w, id, argument = "") {
     }
     case "buy":
       target = arg.toLowerCase() || t.good;
-      if (target !== t.good) return blocked(`The market here sells ${t.good}. Check /market.`);
+      if (target !== t.good) return blocked(`The market here sells ${t.good}. Ask me about prices.`);
       if (h.coins < 2) return blocked("You need 2 copper. Work pays a wage.");
       title = `buy ${target} for 2 copper`;
       cost = 12;
       break;
     case "sell":
       target = arg.toLowerCase() || Object.keys(h.cargo)[0];
-      if (!goods.includes(target) || !h.cargo[target]) return blocked("You aren’t carrying that. Check /status.");
+      if (!goods.includes(target) || !h.cargo[target]) return blocked("You aren’t carrying that. Ask me what’s in your pack.");
       amount = price(w, target);
       title = `sell ${target} for ${amount} copper`;
       break;
     case "travel":
-      if (!Object.hasOwn(directions, arg)) return blocked("Choose north, south, east or west. See /map.");
+      if (!Object.hasOwn(directions, arg)) return blocked("Choose north, south, east or west. You can ask for a map.");
       target = neighbor(w.here, arg);
       title = `travel ${arg} to ${placeName(target)}`;
       uncertainty = w.towns[target] ? 0 : 30;
@@ -170,7 +170,7 @@ export function prepare(w, id, argument = "") {
       cost = 20; undo = 0;
       risks.push(`“${arg}”\nOnly the words cross over. This spends your one echo for this life.`);
       break;
-    default: return blocked("I couldn’t place that action. Try /actions or /help.");
+    default: return blocked("I couldn’t place that action. Ask me what you can do here.");
   }
   const succession = Math.floor((w.tick + seasons) / 4) + 1 - h.born >= 80;
   if (succession) {
@@ -304,7 +304,7 @@ export function apply(world, plan) {
   }
   const npcs = advance(w, seasons, records);
   const changes = records.filter((r) => r.year > before);
-  if (changes.length > 4) lines.push(`${changes.length} events entered the archive. Try /archive or /lives.`);
+  if (changes.length > 4) lines.push(`${changes.length} events entered the archive. Ask me to open the archive or tell you about your past lives.`);
   lines.push(...changes.slice(-4).map((r) => `Year ${r.year} · ${r.text}`));
   if (id === "wait" && !changes.length) lines.push("You mark the passing season with a notch in the doorframe.");
   if (id === "travel" || seasons >= 4 || w.hero !== h) lines.push(scene(w));

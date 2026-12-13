@@ -5,9 +5,13 @@
   "description": "An OpenAI agent with branchable memory and a deterministic action policy",
   "type": "module",
   "engines": { "node": ">=24" },
-  "exports": "./src/dao.js",
+  "exports": {
+    ".": "./src/dao.js",
+    "./rpg": "./src/rpg/game.js"
+  },
   "scripts": {
     "start": "node cli.js",
+    "rpg": "node cli.js rpg",
     "demo": "node examples/demo.js",
     "test": "node --test"
   }

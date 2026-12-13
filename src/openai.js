@@ -35,6 +35,11 @@ otherwise "". If edits cannot be specified yet, return [] and ask for clarificat
 For a complete read-only reply use zero estimates and an empty question.`;
 
 export async function planWithOpenAI(input, { signal } = {}) {
+  const format = { name: "dao_proposal", schema: proposalSchema };
+  return structuredResponse(input, instructions, format, signal);
+}
+
+export async function structuredResponse(input, instructions, { name, schema }, signal) {
   const { OPENAI_API_KEY: key, OPENAI_MODEL: model = "gpt-5-mini" } = process.env;
   if (!key?.trim()) throw new Error("Set OPENAI_API_KEY to run the OpenAI planner");
   const timeout = AbortSignal.timeout(60000);
@@ -45,7 +50,7 @@ export async function planWithOpenAI(input, { signal } = {}) {
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model, instructions, input: JSON.stringify(input), store: false, max_output_tokens: 4096,
-      text: { format: { type: "json_schema", name: "dao_proposal", strict: true, schema: proposalSchema } },
+      text: { format: { type: "json_schema", name, strict: true, schema } },
     }),
   }).catch((error) => {
     // Transport errors can contain request headers. Only expose the failure category.

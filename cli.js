@@ -1,11 +1,14 @@
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { Dao } from "./src/dao.js";
+import { Rpg } from "./src/rpg/game.js";
 
 const help = `Dao — branchable notebook agent
 
   node cli.js [chat]             Start a conversation (default)
   node cli.js chat --preview     Ask before every edit
+  node cli.js rpg                Play The Paths Not Taken
+  node cli.js rpg --offline      Play without API calls
 
 JSON commands for scripts
   node cli.js run "prompt"       Ask OpenAI and apply eligible edits
@@ -20,7 +23,8 @@ JSON commands for scripts
   node cli.js restore ID         Restore a snapshot as a new revision
 
 Options: --branch NAME (main), --db FILE (.dao/state.sqlite), --help
-Chat messages, run and plan call OpenAI. Use full revision IDs for JSON commands.`;
+Chat messages, run and plan call OpenAI. RPG uses OpenAI when a key is available
+unless you set --offline. RPG saves default to .dao/paths.sqlite.`;
 
 // Render untrusted model or notebook text without executing terminal controls.
 function display(text) {
@@ -29,11 +33,11 @@ function display(text) {
   console.log("Dao  " + safe.replaceAll("\n", "\n     ") + "\n");
 }
 
-async function converse(dao, { branch, preview }) {
-  const chat = dao.chat({ branch, preview });
+async function converse(chat, { preview }, game = false) {
   const greeting = chat.resume();
-  console.log(`Dao  ·  ${branch}${preview ? "  ·  preview" : ""}  ·  /help for shortcuts  ·  /exit to leave\n`);
-  if (!process.env.OPENAI_API_KEY?.trim()) {
+  const label = game ? `Dao RPG  ·  ${chat.mode}` : "Dao";
+  console.log(`${label}  ·  ${chat.branch}${preview ? "  ·  preview" : ""}  ·  /help for shortcuts  ·  /exit to leave\n`);
+  if (!game && !process.env.OPENAI_API_KEY?.trim()) {
     display("Set OPENAI_API_KEY to talk with me. You can still use local shortcuts and review pending edits.");
   }
   display(greeting);
@@ -77,16 +81,28 @@ async function main() {
       branch: { type: "string", default: "main" },
       db: { type: "string" },
       preview: { type: "boolean", default: false },
+      offline: { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
   });
   const [command = "chat", ...args] = positionals;
   if (values.help || command === "help") return console.log(help);
   if (values.preview && command !== "chat") throw new Error("--preview is for chat. Use plan for one edit.");
+  if (values.offline && command !== "rpg") throw new Error("--offline is an RPG option.");
 
   const { branch } = values;
+  if (command === "rpg") {
+    if (args.length) throw new Error("Use node cli.js rpg [--offline] [--branch NAME] [--db FILE]");
+    const game = new Rpg({ path: values.db, branch, offline: values.offline });
+    try {
+      await converse(game, values, true);
+    } finally {
+      game.close();
+    }
+    return;
+  }
   const commands = {
-    chat: [0, (dao) => converse(dao, values)],
+    chat: [0, (dao) => converse(dao.chat(values), values)],
     run: [1, (dao) => dao.run(args[0], { branch })],
     plan: [1, (dao) => dao.run(args[0], { branch, preview: true })],
     approve: [1, (dao) => dao.approve(args[0], branch)],

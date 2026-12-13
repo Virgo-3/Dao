@@ -4,6 +4,20 @@ Dao is a conversational OpenAI agent with a versioned notebook. Talk to it in a 
 
 The model proposes a batch of local note edits. A deterministic policy evaluates the batch before it can change any notes. The agent has no shell, arbitrary file editing or external action tools.
 
+## Play The Paths Not Taken
+
+The RPG on this branch is a separate mode. You have twelve strokes of the tide bell to find your missing father and save the Lantern Ward. The ferryman recognizes the coin around your neck. What do you tell him?
+
+```sh
+node cli.js rpg
+```
+
+With Node.js 24 or later, the whole story runs without dependencies or an API key. Set `OPENAI_API_KEY` for improvised dialogue and free-form intent recognition, or use `node cli.js rpg --offline` to force local play. The game saves to `.dao/paths.sqlite`, separate from your notebook.
+
+Try **“What would happen if I paid?”**, **“Create a branch here. Call it The Ferryman's Secret.”**, then **“I tell him the truth.”** Use `/actions` for the available moves, `/why` for Dao's reasoning about a choice, or `/help` for timeline controls.
+
+[Read the spoiler-free player guide](RPG.md) for saving, comparing worlds and carrying a memory across timelines. Plain `node cli.js` still opens the notebook assistant.
+
 ## Start chatting
 
 Use **Node.js 24 or later** and set `OPENAI_API_KEY` in your environment. There are no packages to install. From the repository directory, run either `node cli.js` or `npm start`.

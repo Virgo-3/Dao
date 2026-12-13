@@ -14,7 +14,7 @@ function branchName(name) {
 export class History {
   #db;
 
-  constructor(path) {
+  constructor(path, initial = { notes: {}, context: [], event: { type: "init" } }) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.#db = new DatabaseSync(path, { timeout: 5000 });
     try {
@@ -29,8 +29,12 @@ export class History {
       `);
       this.#transaction(() => {
         if (!this.#db.prepare("SELECT 1 FROM branches WHERE name='main'").get()) {
-          const root = this.#insert("main", null, { notes: {}, context: [], event: { type: "init" } });
+          const root = this.#insert("main", null, initial);
           this.#db.prepare("INSERT INTO branches VALUES ('main', ?)").run(root);
+        }
+        // A custom --db must never mix notebook and campaign snapshots.
+        if (Object.hasOwn(this.head("main"), "world") !== Object.hasOwn(initial, "world")) {
+          throw new Error("Notebook and RPG saves require separate databases. Choose another --db file.");
         }
       });
     } catch (error) {

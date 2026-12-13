@@ -1,12 +1,50 @@
 # Dao
 
-Dao is an OpenAI agent with a versioned notebook. Ask a question, propose a change, or try an idea on a branch. Each turn records the proposal, score, decision and resulting state. You can compare branches and restore earlier memory without deleting intervening history.
+Dao is a conversational OpenAI agent with a versioned notebook. Talk to it in a terminal, follow up on a previous answer, or try an idea on a separate branch. You can compare branches and restore earlier memory without deleting intervening history.
 
 The model proposes a batch of local note edits. A deterministic policy evaluates the batch before it can change any notes. The agent has no shell, arbitrary file editing or external action tools.
 
+## Start chatting
+
+Use **Node.js 24 or later** and set `OPENAI_API_KEY` in your environment. There are no packages to install. From the repository directory, run either `node cli.js` or `npm start`.
+
+```text
+You [main]  Save Friday for the workshop.
+Dao  Got it.
+     I saved workshop as "Friday".
+
+You [main]  Move it to Tuesday.
+Dao  I’d change workshop from "Friday" to "Tuesday".
+     Should I go ahead? Say yes or no, or tell me what to change.
+
+You [main]  Actually, make it Wednesday.
+Dao  I’d change workshop from "Friday" to "Wednesday".
+     Should I go ahead? Say yes or no, or tell me what to change.
+
+You [main]  Yes, please.
+Dao  I changed workshop from "Friday" to "Wednesday".
+```
+
+This is an illustrative conversation. The model's words and risk estimates can vary. Dao shows the actual edits, checks the policy locally and confirms writes only after they commit.
+
+- **Keep talking.** A clarification asks for information. An approval prompt shows the exact proposed edits. Answering a clarification with “yes” gives the model information without approving a write.
+- **Approve or decline.** Say “yes”, “go ahead”, “no” or “cancel” in English after seeing a proposal. Dao checks the original branch and revision locally. A decline is recorded in history and leaves your notes unchanged. A reply like “yes, but make it Wednesday” requests a fresh review.
+- **Resume later.** Restart in the same directory on the same branch. The notebook and recent context persist. Dao shows any pending review or outstanding question again.
+- **Control automatic edits.** By default, low-risk additions can be saved automatically. Start with `node cli.js chat --preview` to review every edit. Choose a starting branch with `--branch NAME`.
+
+| Chat shortcut | What it does |
+| --- | --- |
+| `/why` | Explain the most recent decision and show the cost, reversibility, blast radius and value of waiting. |
+| `/review` | See the pending edit again. |
+| `/notes` | Read the current notebook. |
+| `/fork NAME` | Start a branch from the current conversation and switch to it. |
+| `/switch NAME` | Resume another branch. |
+| `/branches` | List branches and mark the active one. |
+| `/help`, `/exit` | Show shortcuts or leave the conversation. |
+
 ## Try it offline
 
-Use **Node.js 24 or later**. Dao uses built-in SQLite, Fetch and the Node test runner. There are no packages to install.
+The demo uses scripted replies with the real decision policy and an in-memory database. It saves a date, forks an alternative, asks for information, reviews an overwrite, compares both branches and restores the original state.
 
 ```sh
 node examples/demo.js
@@ -14,11 +52,9 @@ node --test
 node cli.js --help
 ```
 
-The demo uses scripted responses and an in-memory database. It saves a date on `main`, forks an alternative, asks for missing information, requires approval to overwrite the date, compares both branches and restores the original state.
+## JSON commands for scripts
 
-## Use OpenAI
-
-Set `OPENAI_API_KEY` in your environment. The default model is [gpt-5-mini](https://developers.openai.com/api/docs/models/gpt-5-mini). Set `OPENAI_MODEL` to override it with a model supporting [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) on the [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create). Dao reads environment variables directly.
+The one-shot commands use the same state and policy as chat. They print JSON so programs can inspect the full decision.
 
 ```sh
 node cli.js run "Remember that the workshop is on Friday under the key workshop."
@@ -75,9 +111,11 @@ These weights and thresholds are design choices in [the policy](src/policy.js). 
 
 ## Storage and privacy
 
+The default model is [gpt-5-mini](https://developers.openai.com/api/docs/models/gpt-5-mini). Set `OPENAI_MODEL` to override it with a model supporting [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) on the [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create). Dao reads environment variables directly.
+
 The default database is `.dao/state.sqlite` under the working directory. Use `--db FILE` to select a different one. Each revision holds its parent ID, notes, recent conversation and an event. A transaction checks the branch head before committing. A stale model response cannot silently replace a concurrent edit. Failed API calls and invalid proposals create no revision.
 
-- Only `run` and `plan` contact OpenAI. Each sends the prompt, the selected snapshot's notes and up to six recent context entries with `store: false`. Avoid putting secrets in prompts or notes.
+- Ordinary chat messages, `run` and `plan` send the prompt, the selected snapshot's notes and up to six recent context entries to OpenAI with `store: false`. These entries may include earlier drafts. Shortcuts and direct approval or rejection of a displayed proposal run locally. Avoid putting secrets in prompts or notes.
 - History is **plaintext**. Deleting a note or restoring a snapshot keeps earlier versions on disk. Keep the database in a private, trusted directory. Branches share one database and provide no access control between users. The default location is Git-ignored.
 - A turn can propose at most five distinct keys. Each key starts with a lowercase letter and contains up to 64 lowercase letters, digits, dots, underscores or hyphens. A value holds up to 2,000 characters. A snapshot can hold up to 64 notes and 24,000 UTF-16 code units of serialized note data.
 
@@ -88,11 +126,15 @@ import { Dao } from "./src/dao.js";
 
 const agent = new Dao({ path: ".dao/state.sqlite" });
 try {
-  const revision = await agent.run("Save Oslo as the venue.", { preview: true });
-  console.log(revision.id, revision.event.decision);
+  const chat = agent.chat({ branch: "main", preview: true });
+  console.log(chat.resume());
+  console.log(await chat.send("What are some good venues in Oslo?"));
+  console.log(await chat.send("Which of those is best for a small group?"));
 } finally {
   agent.close();
 }
 ```
+
+Create one chat per conversation. Display the result of `resume()` on entry and await each `send(text)` before the next. To handle structured revisions directly, use `agent.run(prompt, options)`, `agent.approve(id, branch)` and `agent.reject(id, branch)`.
 
 The [offline demo](examples/demo.js) shows how to inject a trusted planner. It receives a copy of the prompt, notes and context and returns `{ proposal, model?, tokens? }`. Both planners pass through the same local validation and decision policy. The exported `assess(notes, proposal, preview)` function evaluates a proposal without writing state.

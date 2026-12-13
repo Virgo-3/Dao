@@ -6,37 +6,40 @@ const estimates = {
   infoChance: 0, infoGain: 0, delayCost: 0,
 };
 const replies = [
-  { value: "Friday" },
-  { value: "Tuesday", question: "Has the venue confirmed Tuesday?" },
-  { value: "Tuesday" },
+  { message: "Got it.", value: "Friday" },
+  { message: "Let’s check the venue first.", value: "Tuesday", question: "Has the venue confirmed Tuesday?" },
+  { message: "Great, Tuesday works for the venue.", value: "Tuesday" },
+  { message: "It’s still Friday on the original plan." },
 ];
 const dao = new Dao({
   path: ":memory:",
   planner: async () => {
-    const { value, question = "" } = replies.shift();
+    const { message, value, question = "" } = replies.shift();
     return { proposal: {
-      message: `Propose ${value} for the workshop.`,
-      changes: [{ key: "workshop", value }],
+      message, question,
+      changes: value ? [{ key: "workshop", value }] : [],
       estimates: question ? { ...estimates, infoChance: 80, infoGain: 25, delayCost: 3 } : estimates,
-      question,
     } };
   },
 });
 
-async function turn(branch, prompt) {
-  const revision = await dao.run(prompt, { branch });
-  const { outcome, reason, scores } = revision.event.decision;
-  console.log(`[${branch}] ${prompt}\n  ${outcome} (now ${scores.now}, wait ${scores.wait}) — ${reason}`);
-  return revision.id;
+const chat = dao.chat();
+async function turn(prompt) {
+  console.log(`You [${chat.branch}]  ${prompt}`);
+  console.log(`Dao  ${await chat.send(prompt)}\n`);
 }
 
 try {
-  const start = await turn("main", "Save Friday for the workshop.");
-  dao.fork("alternate");
-  await turn("alternate", "Could we change to Tuesday if the venue is free?");
-  const pending = await turn("alternate", "Tuesday is confirmed. Update the note.");
-  const approved = dao.approve(pending, "alternate");
-  console.log("Approved on alternate. Difference from main:", dao.diff(start, approved.id));
+  await turn("Save Friday for the workshop.");
+  const start = dao.head().id;
+  await turn("/fork alternate");
+  await turn("Could we change it to Tuesday if the venue is free?");
+  await turn("Yes, they just confirmed.");
+  await turn("Why?");
+  await turn("Go ahead!");
+  await turn("/switch main");
+  await turn("When is it on the original plan?");
+  console.log("Difference from main:", dao.diff(start, dao.head("alternate").id));
   const restored = dao.restore(start, "alternate");
   console.log("After restore:", restored.notes);
   console.log("Original branch:", dao.head().notes);

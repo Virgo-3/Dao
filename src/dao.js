@@ -1,3 +1,4 @@
+import { Chat } from "./chat.js";
 import { History } from "./history.js";
 import { applyChanges, assess, checkText, diffNotes } from "./policy.js";
 import { planWithOpenAI } from "./openai.js";
@@ -18,6 +19,7 @@ export class Dao {
   }
 
   close() { this.#history.close(); }
+  chat(options) { return new Chat(this, options); }
   branches() { return this.#history.branches(); }
   head(branch = "main") { return this.#history.head(branch); }
   show(id) { return this.#history.read(id); }
@@ -42,30 +44,50 @@ export class Dao {
     return diffNotes(this.show(from).notes, this.show(to).notes);
   }
 
-  async run(prompt, { branch = "main", preview = false } = {}) {
+  async run(prompt, { branch = "main", preview = false, signal } = {}) {
+    signal?.throwIfAborted();
     checkText(prompt, 4000, "prompt");
     const head = this.head(branch);
     const input = structuredClone({ prompt, notes: head.notes, context: head.context });
-    const { proposal, model = "custom", tokens = null } = await this.#planner(input);
+    const { proposal, model = "custom", tokens = null } = await this.#planner(input, { signal });
+    // Also honor cancellation for injected planners that finish after an interrupt.
+    signal?.throwIfAborted();
     const decision = assess(head.notes, proposal, preview);
     const { outcome, diff } = decision;
     const notes = outcome === "act" ? applyChanges(head.notes, diff) : head.notes;
     const context = remember(head, {
       prompt, outcome, message: proposal.message,
       question: outcome === "wait" ? proposal.question : "",
+      ...(outcome === "act" ? { keys: diff.map((d) => d.key) } : {}),
+      // Preserve the exact draft for follow-ups like "make that Wednesday instead".
+      ...(outcome === "review" || outcome === "wait" ? { draft: proposal.changes } : {}),
     });
     return this.#history.commit(branch, head.id, {
       notes, context, event: { type: "turn", prompt, model, tokens, proposal, decision, preview },
     });
   }
 
-  approve(id, branch = "main") {
+  #review(id, branch) {
     const head = this.head(branch);
-    const { event } = head;
-    if (id !== head.id || branch !== head.branch || event.type !== "turn" ||
-        event.decision.outcome !== "review") {
+    if (id !== head.id || branch !== head.branch || head.event.type !== "turn" ||
+        head.event.decision.outcome !== "review") {
       throw new Error("Approval requires the current review revision on its original branch");
     }
+    return head;
+  }
+
+  reject(id, branch = "main") {
+    const head = this.#review(id, branch);
+    return this.#history.commit(branch, head.id, {
+      notes: head.notes,
+      context: remember(head, { outcome: "rejected", keys: head.event.decision.diff.map((d) => d.key) }),
+      event: { type: "reject", revision: id },
+    });
+  }
+
+  approve(id, branch = "main") {
+    const head = this.#review(id, branch);
+    const { event } = head;
     // Replay only this snapshot's reviewed edits. Never re-query the model on approval.
     const decision = assess(head.notes, event.proposal, event.preview);
     if (decision.outcome !== "review" ||

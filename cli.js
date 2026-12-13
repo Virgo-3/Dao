@@ -2,13 +2,15 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { Dao } from "./src/dao.js";
 import { Rpg } from "./src/rpg/game.js";
+import { ForeverGame } from "./src/forever/game.js";
 
 const help = `Dao — branchable notebook agent
 
   node cli.js [chat]             Start a conversation (default)
   node cli.js chat --preview     Ask before every edit
   node cli.js rpg                Play The Paths Not Taken
-  node cli.js rpg --offline      Play without API calls
+  node cli.js forever            Play The Forever World
+  Add --offline to either game to play without API calls
 
 JSON commands for scripts
   node cli.js run "prompt"       Ask OpenAI and apply eligible edits
@@ -24,7 +26,7 @@ JSON commands for scripts
 
 Options: --branch NAME (main), --db FILE (.dao/state.sqlite), --help
 Chat messages, run and plan call OpenAI. RPG uses OpenAI when a key is available
-unless you set --offline. RPG saves default to .dao/paths.sqlite.`;
+unless you set --offline. Games save to .dao/paths.sqlite and .dao/forever.sqlite.`;
 
 // Render untrusted model or notebook text without executing terminal controls.
 function display(text) {
@@ -88,12 +90,15 @@ async function main() {
   const [command = "chat", ...args] = positionals;
   if (values.help || command === "help") return console.log(help);
   if (values.preview && command !== "chat") throw new Error("--preview is for chat. Use plan for one edit.");
-  if (values.offline && command !== "rpg") throw new Error("--offline is an RPG option.");
+  const forever = command === "forever" || (command === "rpg" && args[0] === "forever");
+  if (values.offline && command !== "rpg" && !forever) throw new Error("--offline is an RPG option.");
 
   const { branch } = values;
-  if (command === "rpg") {
-    if (args.length) throw new Error("Use node cli.js rpg [--offline] [--branch NAME] [--db FILE]");
-    const game = new Rpg({ path: values.db, branch, offline: values.offline });
+  if (command === "rpg" || forever) {
+    if (forever && command === "rpg") args.shift();
+    if (args.length) throw new Error("Use node cli.js rpg|forever [--offline] [--branch NAME] [--db FILE]");
+    const Game = forever ? ForeverGame : Rpg;
+    const game = new Game({ path: values.db, branch, offline: values.offline });
     try {
       await converse(game, values, true);
     } finally {

@@ -4,6 +4,20 @@ Dao is a conversational OpenAI agent with a versioned notebook. Talk to it in a 
 
 The model proposes a batch of local note edits. A deterministic policy evaluates the batch before it can change any notes. The agent has no shell, arbitrary file editing or external action tools.
 
+## Play The Forever World
+
+Build a library. Leave a letter in it. Come back two hundred years later as someone who has never met its founder.
+
+```sh
+node cli.js forever --offline
+```
+
+Start in Bellwick with ten copper, three lengths of timber and no required quest. Follow the roads to new settlements, earn the trust of a council member or take a delivery from the noticeboard. Every spring, residents pursue projects of their own. Buildings, trade routes and letters can outlast your character. Fork a timeline to see how a different choice plays out.
+
+Try `talk to Mira`, `/board` or `What if I build a library?`. Use `node cli.js forever` for optional OpenAI narration. The game also works as `node cli.js rpg forever`. Its default save is `.dao/forever.sqlite`.
+
+[The Forever World player guide](FOREVER.md) covers generational play, the archive, time controls and a first trip through the centuries.
+
 ## Play The Paths Not Taken
 
 The RPG on this branch is a separate mode. You have twelve strokes of the tide bell to find your missing father and save the Lantern Ward. The ferryman recognizes the coin around your neck. What do you tell him?

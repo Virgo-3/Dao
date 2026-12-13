@@ -33,8 +33,9 @@ export class History {
           this.#db.prepare("INSERT INTO branches VALUES ('main', ?)").run(root);
         }
         // A custom --db must never mix notebook and campaign snapshots.
-        if (Object.hasOwn(this.head("main"), "world") !== Object.hasOwn(initial, "world")) {
-          throw new Error("Notebook and RPG saves require separate databases. Choose another --db file.");
+        const kind = (snapshot) => snapshot.world?.kind ?? (snapshot.world ? "paths" : "notebook");
+        if (kind(this.head("main")) !== kind(initial)) {
+          throw new Error("The notebook and each RPG require separate databases. Choose another --db file.");
         }
       });
     } catch (error) {
@@ -85,6 +86,23 @@ export class History {
     for (let revision = head; revision; revision = revision.parent && this.read(revision.parent)) {
       yield revision;
     }
+  }
+
+  // Follow parents, never branch names. Read just the matching journal entries
+  // instead of deserializing a complete world for every year of history.
+  records(head, { kind = "", search = "", limit = 10 } = {}) {
+    return this.#db.prepare(`
+      WITH RECURSIVE path(id, depth) AS (
+        SELECT ?, 0 UNION ALL
+        SELECT r.parent, p.depth + 1 FROM path p JOIN revisions r ON r.id = p.id
+        WHERE r.parent IS NOT NULL
+      )
+      SELECT item.value AS entry FROM path p JOIN revisions r ON r.id = p.id,
+        json_each(r.snapshot, '$.event.records') item
+      WHERE (? = '' OR json_extract(item.value, '$.kind') = ?)
+        AND instr(lower(json_extract(item.value, '$.text')), lower(?)) > 0
+      ORDER BY p.depth, item.key DESC LIMIT ?
+    `).all(head.id, kind, kind, search, limit).map(({ entry }) => JSON.parse(entry));
   }
 
   ancestor(head, id) {
